@@ -1104,6 +1104,37 @@ pub fn tuned_tactic(group: usize, pixels: usize, c_out: usize, kdepth: usize) ->
     control
 }
 
+/// PCI vendor id of Intel GPUs.
+pub const INTEL_VENDOR_ID: u32 = 0x8086;
+
+/// The committed tactic for the device it runs on. On Intel GPUs a 128-wide
+/// [`Tactic::Blocked`] that does not take the [`wide_1d_route`] is replaced by
+/// the control tactic: on an HD Graphics 620 (Gen9, Mesa ANV) the Conv of
+/// Supertonic's vector estimator took about 5× the GPU time with the 128 tile
+/// as with the control's 64 tile, once the sequence was long enough for
+/// [`tuned_tactic`] to pick it, so synthesis time grew faster than the length
+/// of the text. The 128 tile rule was measured on an RTX 4070; other Intel
+/// GPUs have not been measured. Tactics from a tuning cache are not affected.
+pub fn device_tactic(
+    vendor_id: u32,
+    committed: Tactic,
+    wide: Wide1dGeometry,
+    limits: TacticLimits,
+    (group, pixels, c_out, kdepth): (usize, usize, usize, usize),
+) -> Tactic {
+    let blocked_128 = matches!(
+        committed,
+        Tactic::Blocked {
+            output_tile: 128,
+            ..
+        }
+    );
+    if vendor_id == INTEL_VENDOR_ID && blocked_128 && !wide_1d_route(committed, wide, limits) {
+        return control_tactic(group, pixels, c_out, kdepth);
+    }
+    committed
+}
+
 /// Sums the `split` partial images and applies the bias.
 pub const SPLIT_REDUCE: &str = r#"
 @group(0) @binding(0) var<storage, read> partials: array<f32>;
@@ -2033,5 +2064,29 @@ mod tests {
             ..ok
         };
         assert!(super::wide_1d_route(WIDE, g, exact));
+    }
+
+    #[test]
+    fn intel_gpus_keep_the_128_tile_only_on_the_wide_1d_route() {
+        let limits = representative_limits();
+        let wide = piper_resblock();
+        let blocked = super::Wide1dGeometry { spatial: 2, ..wide };
+        let shape = (1, wide.l_out, wide.c_out, wide.c_in * wide.taps);
+        let control = control_tactic(shape.0, shape.1, shape.2, shape.3);
+        assert_ne!(control, WIDE);
+        let intel = super::INTEL_VENDOR_ID;
+        assert_eq!(
+            super::device_tactic(intel, WIDE, blocked, limits, shape),
+            control
+        );
+        assert_eq!(super::device_tactic(intel, WIDE, wide, limits, shape), WIDE);
+        assert_eq!(
+            super::device_tactic(0x10de, WIDE, blocked, limits, shape),
+            WIDE
+        );
+        assert_eq!(
+            super::device_tactic(intel, control, blocked, limits, shape),
+            control
+        );
     }
 }

@@ -28,9 +28,10 @@ use crate::shaders::conv::{
     Tactic as ConvTactic, TacticGeometry as ConvTacticGeometry, TacticLimits as ConvTacticLimits,
     WIDE_1D as CONV_WIDE_1D, WIDE_1D_PUSH_BYTES as CONV_WIDE_1D_PUSH_BYTES,
     WIDE_1D_TILE as CONV_WIDE_1D_TILE, Wide1dGeometry as ConvWide1dGeometry,
-    generated_source as conv_generated_source, implementation_fingerprint as conv_fingerprint,
-    prefer_blocked as conv_prefer_blocked, split_k as conv_split_k,
-    tuned_tactic as conv_tuned_tactic, wide_1d_route as conv_wide_1d_route,
+    device_tactic as conv_device_tactic, generated_source as conv_generated_source,
+    implementation_fingerprint as conv_fingerprint, prefer_blocked as conv_prefer_blocked,
+    split_k as conv_split_k, tuned_tactic as conv_tuned_tactic,
+    wide_1d_route as conv_wide_1d_route,
 };
 use crate::shaders::conv_integer::{
     BINDINGS as CONV_INTEGER_BINDINGS, BLOCKED_TILE_SIZE as CONV_I_BLOCKED_TILE_SIZE,
@@ -3625,6 +3626,26 @@ fn conv_f32(env: &mut Env, node: &NodeIr) -> Result<()> {
             env.context().compute_limits(),
             env.context().compute_limits().max_storage_buffer_bytes,
         );
+        let wide = ConvWide1dGeometry {
+            spatial: g.out_shape.len() - 2,
+            batch: g.n as usize,
+            group: g.group as usize,
+            stride: g.sh as usize,
+            c_in: g.c_in as usize,
+            c_out: g.c_out as usize,
+            taps: g.kh as usize,
+            dil: g.dh as usize,
+            pad: g.phb as usize,
+            l_in: g.h_in as usize,
+            l_out: g.h_out as usize,
+        };
+        let committed = conv_device_tactic(
+            ctx.vendor_id,
+            committed,
+            wide,
+            limits,
+            (g.group as usize, pixels as usize, g.c_out as usize, kdepth),
+        );
         let selected = env
             .cache()
             .tuning()
@@ -3644,19 +3665,6 @@ fn conv_f32(env: &mut Env, node: &NodeIr) -> Result<()> {
         let split = tactic.split();
         push.extend_from_slice(&split.to_le_bytes());
         let bias: &GpuBuffer = unsafe { &*bias };
-        let wide = ConvWide1dGeometry {
-            spatial: g.out_shape.len() - 2,
-            batch: g.n as usize,
-            group: g.group as usize,
-            stride: g.sh as usize,
-            c_in: g.c_in as usize,
-            c_out: g.c_out as usize,
-            taps: g.kh as usize,
-            dil: g.dh as usize,
-            pad: g.phb as usize,
-            l_in: g.h_in as usize,
-            l_out: g.h_out as usize,
-        };
         if conv_wide_1d_route(tactic, wide, limits) {
             conv_wide_1d(
                 ctx,
